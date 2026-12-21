@@ -8,7 +8,11 @@ vi.mock('../src/google/token-manager.js', () => ({
   resetTokenManager: vi.fn()
 }))
 
-const cacheState: { snap: (e: string) => unknown; age: number | null } = { snap: () => null, age: null }
+const cacheState: { snap: (e: string) => unknown; age: number | null; valid: boolean } = {
+  snap: () => null,
+  age: null,
+  valid: false
+}
 let active = 'a@example.com'
 const manager = {
   getAccountEmails: () => ['a@example.com', 'b@example.com'],
@@ -20,7 +24,7 @@ const manager = {
 vi.mock('../src/accounts/index.js', () => ({
   getAccountManager: () => manager,
   saveCache: vi.fn(),
-  isCacheValid: () => false,
+  isCacheValid: () => cacheState.valid,
   loadCache: (e: string) => cacheState.snap(e),
   getCacheAge: () => cacheState.age
 }))
@@ -62,6 +66,7 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation((...a) => void stderr.push(a.join(' ')))
   cacheState.snap = () => null
   cacheState.age = null
+  cacheState.valid = false
   fetchQuota.mockReset()
   fetchQuota.mockImplementation(async () => snap(active))
 })
@@ -145,6 +150,31 @@ describe('quota --all --json contract', () => {
     const rows = await run({})
     expect(rows.map(r => r.status)).toEqual(['success', 'cached'])
     for (const r of rows) expect(r.snapshot.quotaSummary).toEqual(quotaSummary)
+  })
+
+  describe('fresh cache', () => {
+    const serve = (cached: (e: string) => object) => {
+      cacheState.snap = cached
+      cacheState.age = 60
+      cacheState.valid = true
+    }
+
+    it.each(['google', 'auto', 'local'])('serves a google snapshot with a summary for --method %s', async method => {
+      serve(e => ({ ...snap(e), quotaSummary: null }))
+      const rows = await run({ method })
+      expect(rows.map(r => r.status)).toEqual(['cached', 'cached'])
+      expect(fetchQuota).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['cached by the local method', (e: string) => ({ ...snap(e), method: 'local', quotaSummary: null })],
+      ['cached without quotaSummary', (e: string) => snap(e)]
+    ])('refetches a snapshot %s', async (_, cached) => {
+      serve(cached)
+      const rows = await run({})
+      expect(rows.map(r => r.status)).toEqual(['success', 'success'])
+      expect(fetchQuota).toHaveBeenCalledTimes(2)
+    })
   })
 
   describe('stale cache fallback', () => {

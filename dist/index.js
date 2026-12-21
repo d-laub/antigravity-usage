@@ -1450,6 +1450,7 @@ var BASE_URLS = [
 var BASE_URL = BASE_URLS[0];
 var USER_AGENT = "antigravity";
 var AGY_CLI_VERSION = "1.6.1";
+var QUOTA_SUMMARY_TIMEOUT_MS = 8e3;
 function agyUserAgent() {
   const os = process.platform === "win32" ? "windows" : process.platform;
   const arch = { x64: "amd64", ia32: "386" }[process.arch] ?? process.arch;
@@ -1473,7 +1474,7 @@ var CloudCodeClient = class {
   /**
    * Make an authenticated API request
    */
-  async request(endpoint, body, headers) {
+  async request(endpoint, body, options = {}) {
     const token = await this.tokenManager.getValidAccessToken();
     const url = `${BASE_URL}${endpoint}`;
     debug("cloudcode", `Calling ${endpoint}`);
@@ -1484,9 +1485,10 @@ var CloudCodeClient = class {
           "Authorization": `Bearer ${token}`,
           "Content-Type": "application/json",
           "User-Agent": USER_AGENT,
-          ...headers
+          ...options.headers
         },
-        body: body ? JSON.stringify(body) : void 0
+        body: body ? JSON.stringify(body) : void 0,
+        signal: options.signal
       });
       debug("cloudcode", `Response status: ${response.status}`);
       if (response.status === 401 || response.status === 403) {
@@ -1621,7 +1623,10 @@ var CloudCodeClient = class {
     return this.request(
       "/v1internal:retrieveUserQuotaSummary",
       { project: projectId },
-      { "User-Agent": agyUserAgent() }
+      {
+        headers: { "User-Agent": agyUserAgent() },
+        signal: AbortSignal.timeout(QUOTA_SUMMARY_TIMEOUT_MS)
+      }
     );
   }
   /**
@@ -2537,7 +2542,8 @@ function normalizeBucket(raw) {
 function normalizeGroup(raw) {
   const { displayName, buckets } = asRecord(raw);
   if (typeof displayName !== "string" || !Array.isArray(buckets)) return [];
-  return [{ name: displayName, buckets: buckets.flatMap(normalizeBucket) }];
+  const valid = buckets.flatMap(normalizeBucket);
+  return valid.length > 0 ? [{ name: displayName, buckets: valid }] : [];
 }
 function normalizeQuotaSummary(raw) {
   const { groups } = asRecord(raw);
@@ -2944,6 +2950,9 @@ async function fetchSingleAccountQuota(options) {
     handleQuotaError(err);
   }
 }
+function isCacheUsable(snapshot) {
+  return snapshot.method === "google" && "quotaSummary" in snapshot;
+}
 async function fetchAllAccountsQuota(options) {
   const manager = getAccountManager();
   const emails = manager.getAccountEmails();
@@ -2965,7 +2974,7 @@ async function fetchAllAccountsQuota(options) {
     try {
       if (!options.refresh && isCacheValid(email)) {
         const cached = loadCache(email);
-        if (cached) {
+        if (cached && isCacheUsable(cached)) {
           debug("quota", `Using cached data for ${email}`);
           results.push({
             email,

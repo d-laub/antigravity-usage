@@ -27,7 +27,8 @@ function normalizeBucket(raw: unknown): QuotaSummaryBucket[] {
 function normalizeGroup(raw: unknown): QuotaSummaryGroup[] {
   const { displayName, buckets } = asRecord(raw)
   if (typeof displayName !== 'string' || !Array.isArray(buckets)) return []
-  return [{ name: displayName, buckets: buckets.flatMap(normalizeBucket) }]
+  const valid = buckets.flatMap(normalizeBucket)
+  return valid.length > 0 ? [{ name: displayName, buckets: valid }] : []
 }
 
 /** Returns null when the response holds no usable groups. */

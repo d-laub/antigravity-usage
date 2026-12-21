@@ -3,6 +3,7 @@
  */
 
 import { fetchQuota, type QuotaMethod } from '../quota/service.js'
+import type { QuotaSnapshot } from '../quota/types.js'
 import { printQuotaTable, printQuotaJson } from '../quota/format.js'
 import { getTokenManager, getTokenManagerForAccount, resetTokenManager } from '../google/token-manager.js'
 import { getAccountManager, saveCache, isCacheValid, loadCache, getCacheAge } from '../accounts/index.js'
@@ -137,6 +138,15 @@ async function fetchSingleAccountQuota(options: QuotaOptions): Promise<void> {
 }
 
 /**
+ * Whether a fresh cache entry can stand in for a fetch in --all mode, which
+ * always uses the google method. Rejects local-method snapshots and ones cached
+ * before quotaSummary existed.
+ */
+function isCacheUsable(snapshot: QuotaSnapshot): boolean {
+  return snapshot.method === 'google' && 'quotaSummary' in snapshot
+}
+
+/**
  * Fetch quota for all accounts
  */
 async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
@@ -170,7 +180,7 @@ async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
       // Check cache first (unless refresh requested)
       if (!options.refresh && isCacheValid(email)) {
         const cached = loadCache(email)
-        if (cached) {
+        if (cached && isCacheUsable(cached)) {
           debug('quota', `Using cached data for ${email}`)
           results.push({
             email,

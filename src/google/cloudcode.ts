@@ -20,6 +20,10 @@ const USER_AGENT = 'antigravity'
 // agy version whose User-Agent was verified to work.
 const AGY_CLI_VERSION = '1.6.1'
 
+// The summary is best effort, so it must not use up the caller's time budget
+// (the menu bar app kills the CLI after 30 s).
+const QUOTA_SUMMARY_TIMEOUT_MS = 8000
+
 /** agy's consumer User-Agent, which names platforms and arches the way Go does. */
 function agyUserAgent(): string {
   const os = process.platform === 'win32' ? 'windows' : process.platform
@@ -107,7 +111,7 @@ export class CloudCodeClient {
   private async request<T>(
     endpoint: string,
     body?: unknown,
-    headers?: Record<string, string>
+    options: { headers?: Record<string, string>; signal?: AbortSignal } = {}
   ): Promise<T> {
     const token = await this.tokenManager.getValidAccessToken()
     const url = `${BASE_URL}${endpoint}`
@@ -121,9 +125,10 @@ export class CloudCodeClient {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
           'User-Agent': USER_AGENT,
-          ...headers
+          ...options.headers
         },
-        body: body ? JSON.stringify(body) : undefined
+        body: body ? JSON.stringify(body) : undefined,
+        signal: options.signal
       })
       
       debug('cloudcode', `Response status: ${response.status}`)
@@ -305,7 +310,10 @@ export class CloudCodeClient {
     return this.request<unknown>(
       '/v1internal:retrieveUserQuotaSummary',
       { project: projectId },
-      { 'User-Agent': agyUserAgent() }
+      {
+        headers: { 'User-Agent': agyUserAgent() },
+        signal: AbortSignal.timeout(QUOTA_SUMMARY_TIMEOUT_MS)
+      }
     )
   }
   

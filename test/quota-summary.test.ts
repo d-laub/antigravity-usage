@@ -2,12 +2,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const tokenManager = {
   getValidAccessToken: async () => 'test-token',
-  getProjectId: () => undefined as string | undefined,
+  getProjectId: (): string | undefined => undefined,
   setProjectId: vi.fn(),
   getEmail: () => 'a@example.com',
   isLoggedIn: () => true
 }
 vi.mock('../src/google/token-manager.js', () => ({ getTokenManager: () => tokenManager }))
+vi.mock('../src/local/index.js', () => ({
+  detectAntigravityProcess: async () => ({ pid: 1 }),
+  discoverPorts: async () => [1234],
+  probeForConnectAPI: async () => ({ baseUrl: 'http://127.0.0.1:1234' }),
+  ConnectClient: class {
+    getUserStatus = async () => ({})
+  },
+  parseLocalQuotaSnapshot: () => ({ timestamp: '2026-01-01T00:00:00.000Z', method: 'local', models: [] })
+}))
 
 import { CloudCodeClient } from '../src/google/cloudcode.js'
 import { fetchQuota } from '../src/quota/service.js'
@@ -68,6 +77,13 @@ describe('normalizeQuotaSummary', () => {
     }
   )
 
+  it('drops groups with no valid bucket', () => {
+    const empty = { displayName: 'Empty', buckets: [] }
+    const invalid = { displayName: 'Invalid', buckets: [null, { bucketId: 'x' }] }
+    expect(normalizeQuotaSummary({ groups: [empty, invalid] })).toBeNull()
+    expect(normalizeQuotaSummary({ groups: [invalid, ...raw.groups] })).toStrictEqual(normalized)
+  })
+
   it('skips garbage groups and buckets', () => {
     const good = { bucketId: 'gemini-5h', window: '5h', remainingFraction: 1 }
     expect(
@@ -91,9 +107,9 @@ describe('normalizeQuotaSummary', () => {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 
-function stubApi(summary: () => Response) {
+function stubApi(summary: () => Response, codeAssist: object = { cloudaicompanionProject: 'proj-1' }) {
   const fetchMock = vi.fn(async (url: string, _init: RequestInit) => {
-    if (url.endsWith(':loadCodeAssist')) return json({ cloudaicompanionProject: 'proj-1' })
+    if (url.endsWith(':loadCodeAssist')) return json(codeAssist)
     if (url.endsWith(':fetchAvailableModels')) {
       return json({ models: { 'gemini-3-pro': { displayName: 'Gemini 3 Pro', quotaInfo: { remainingFraction: 0.5 } } } })
     }
@@ -147,6 +163,46 @@ describe('quota summary request', () => {
       ['fetchAvailableModels', 'antigravity'],
       ['retrieveUserQuotaSummary', AGY_UA]
     ])
+  })
+
+  it('time-limits only the summary request', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    const fetchMock = stubApi(() => json(raw))
+    await fetchQuota('google')
+    expect(timeout.mock.calls).toStrictEqual([[8000]])
+    expect(fetchMock.mock.calls.map(([, init]) => init.signal)).toStrictEqual([
+      undefined,
+      undefined,
+      timeout.mock.results[0].value
+    ])
+    timeout.mockRestore()
+  })
+
+  it.each([
+    new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+    new DOMException('This operation was aborted', 'AbortError'),
+    new TypeError('fetch failed')
+  ])('keeps the snapshot when the summary fetch rejects: $name $message', async error => {
+    stubApi(() => {
+      throw error
+    })
+    const snapshot = await fetchQuota('google')
+    expect(snapshot.quotaSummary).toBeNull()
+    expect(snapshot.models.map(m => m.modelId)).toStrictEqual(['gemini-3-pro'])
+  })
+
+  it('gives null without requesting a summary when there is no project ID', async () => {
+    const fetchMock = stubApi(() => json(raw), {})
+    const snapshot = await fetchQuota('google')
+    expect(snapshot.quotaSummary).toBeNull()
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith(':retrieveUserQuotaSummary'))).toHaveLength(0)
+  })
+
+  it('gives an explicit null for the local method', async () => {
+    const fetchMock = stubApi(() => json(raw))
+    const snapshot = await fetchQuota('local')
+    expect(snapshot).toHaveProperty('quotaSummary', null)
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it.each([403, 429, 500])('keeps the snapshot when the summary fails with %i', async status => {
