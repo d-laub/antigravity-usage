@@ -111,6 +111,7 @@ export interface AllAccountsQuotaResult {
   email: string
   isActive: boolean
   status: 'success' | 'error' | 'cached'
+  errorCode?: 'auth_expired' | 'no_project' | 'network' | 'unknown'
   error?: string
   snapshot?: QuotaSnapshot
   cacheAge?: number

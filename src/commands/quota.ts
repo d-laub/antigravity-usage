@@ -17,8 +17,47 @@ import {
   AntigravityNotRunningError,
   LocalConnectionError,
   PortDetectionError,
-  NoAuthMethodAvailableError
+  NoAuthMethodAvailableError,
+  TokenRefreshError
 } from '../core/errors.js'
+
+/** JSON contract version for `quota --all --json` rows. */
+export const SCHEMA_VERSION = 1
+
+export type QuotaErrorCode = 'auth_expired' | 'no_project' | 'network' | 'unknown'
+
+/** Concatenate an error's message with those of its cause chain. */
+function errorChainText(err: unknown): string {
+  const parts: string[] = []
+  let cur: unknown = err
+  for (let i = 0; i < 5 && cur instanceof Error; i++) {
+    parts.push(cur.message)
+    cur = (cur as { cause?: unknown }).cause
+  }
+  return parts.join(' | ').toLowerCase()
+}
+
+/** Map an arbitrary failure to a stable machine-readable error code. */
+export function classifyError(err: unknown): QuotaErrorCode {
+  const text = errorChainText(err)
+  if (
+    err instanceof NotLoggedInError ||
+    err instanceof AuthenticationError ||
+    (err instanceof TokenRefreshError && !err.isRetryable) ||
+    /invalid_grant|invalid_token|token has been revoked|\b401\b|unauthorized/.test(text)
+  ) {
+    return 'auth_expired'
+  }
+  if (/project/.test(text)) return 'no_project'
+  if (
+    err instanceof NetworkError ||
+    err instanceof TokenRefreshError ||
+    /network|fetch failed|econn|enotfound|etimedout|timeout/.test(text)
+  ) {
+    return 'network'
+  }
+  return 'unknown'
+}
 
 interface QuotaOptions {
   json?: boolean
@@ -108,7 +147,12 @@ async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
   }
 
   if (options.refresh) {
-    info('🔄 Refreshing quota data for all accounts...\n')
+    // In --json mode stdout must carry only the JSON document
+    if (options.json) {
+      console.error('🔄 Refreshing quota data for all accounts...\n')
+    } else {
+      info('🔄 Refreshing quota data for all accounts...\n')
+    }
   }
 
 
@@ -168,6 +212,7 @@ async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
           email,
           isActive,
           status: 'error',
+          errorCode: classifyError(err),
           error: err instanceof Error ? err.message : 'Unknown error'
         })
       }
@@ -176,9 +221,15 @@ async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
 
 
   if (options.json) {
-    console.log(JSON.stringify(results, null, 2))
+    const rows = results.map(r => ({ schemaVersion: SCHEMA_VERSION, ...r }))
+    console.log(JSON.stringify(rows, null, 2))
   } else {
     renderAllQuotaTable(results, { allModels: options.allModels })
+  }
+
+  // Succeed when at least one account yielded data (success or cached)
+  if (!results.some(r => r.status === 'success' || r.status === 'cached')) {
+    process.exitCode = 1
   }
 }
 
