@@ -265,3 +265,19 @@ npm test
 MIT
 
 > Fork of [skainguyen1412/antigravity-usage](https://github.com/skainguyen1412/antigravity-usage); source rebuilt from the published 0.2.9 source map. All credit to the original author.
+
+## Installing this fork (private repo)
+
+`npm install -g github:d-laub/antigravity-usage` is broken with npm 11: the global
+install symlinks to a temporary clone in the npm cache, which is deleted afterwards,
+leaving a dangling binary. The repo is private, so the tarball URL also 404s without
+auth. Install from an authenticated tarball instead:
+
+```sh
+gh api repos/d-laub/antigravity-usage/tarball/main > /tmp/agy.tgz
+npm install -g /tmp/agy.tgz
+antigravity-usage --version
+```
+
+`dist/` is committed (GitHub installs cannot build). A prek hook (`prek install`)
+rebuilds it on commit and fails if the rebuilt `dist/` is not staged.
