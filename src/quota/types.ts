@@ -41,6 +41,24 @@ export interface PromptCreditsInfo {
   remainingPercentage: number
 }
 
+export interface QuotaSummaryBucket {
+  id: string
+  window: string
+  /** Fraction in [0, 1] */
+  remaining_fraction: number
+  reset_time?: string
+  disabled?: boolean
+}
+
+export interface QuotaSummaryGroup {
+  name: string
+  buckets: QuotaSummaryBucket[]
+}
+
+export interface QuotaSummary {
+  groups: QuotaSummaryGroup[]
+}
+
 export interface QuotaSnapshot {
   timestamp: string
   method: 'google' | 'local'
@@ -48,4 +66,6 @@ export interface QuotaSnapshot {
   planType?: string
   promptCredits?: PromptCreditsInfo
   models: ModelQuotaInfo[]
+  /** Null when unavailable; absent in snapshots cached by older versions. */
+  quotaSummary?: QuotaSummary | null
 }

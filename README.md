@@ -266,6 +266,13 @@ MIT
 
 > Fork of [skainguyen1412/antigravity-usage](https://github.com/skainguyen1412/antigravity-usage); source rebuilt from the published 0.2.9 source map. All credit to the original author.
 
+## `quotaSummary` in `--json` output
+
+With the Google method, each snapshot has a `quotaSummary` field that gives the Gemini
+5-hour and weekly limits (buckets `gemini-5h` and `gemini-weekly` in the "Gemini Models"
+group), alongside the other model groups. It is `null` if Google does not return it and
+with `--method local`.
+
 ## Installing this fork (private repo)
 
 `npm install -g github:d-laub/antigravity-usage` is broken with npm 11: the global

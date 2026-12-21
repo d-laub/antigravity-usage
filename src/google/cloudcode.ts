@@ -15,6 +15,18 @@ const BASE_URLS = [
 const BASE_URL = BASE_URLS[0]  // Default for non-trigger API calls
 const USER_AGENT = 'antigravity'
 
+// retrieveUserQuotaSummary only returns the "Gemini Models" group to agy's CLI
+// User-Agent; with USER_AGENT it returns just the Claude/GPT group. This is the
+// agy version whose User-Agent was verified to work.
+const AGY_CLI_VERSION = '1.6.1'
+
+/** agy's consumer User-Agent, which names platforms and arches the way Go does. */
+function agyUserAgent(): string {
+  const os = process.platform === 'win32' ? 'windows' : process.platform
+  const arch = ({ x64: 'amd64', ia32: '386' } as Record<string, string>)[process.arch] ?? process.arch
+  return `antigravity/cli/${AGY_CLI_VERSION} (aidev_client; os_type=${os}; arch=${arch}; auth_method=consumer)`
+}
+
 // Retry configuration (matching example.ts)
 const MAX_TRIGGER_ATTEMPTS = 3
 const STREAM_PATH = '/v1internal:streamGenerateContent?alt=sse'
@@ -92,7 +104,11 @@ export class CloudCodeClient {
   /**
    * Make an authenticated API request
    */
-  private async request<T>(endpoint: string, body?: unknown): Promise<T> {
+  private async request<T>(
+    endpoint: string,
+    body?: unknown,
+    headers?: Record<string, string>
+  ): Promise<T> {
     const token = await this.tokenManager.getValidAccessToken()
     const url = `${BASE_URL}${endpoint}`
     
@@ -104,7 +120,8 @@ export class CloudCodeClient {
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
-          'User-Agent': USER_AGENT
+          'User-Agent': USER_AGENT,
+          ...headers
         },
         body: body ? JSON.stringify(body) : undefined
       })
@@ -278,6 +295,18 @@ export class CloudCodeClient {
   async fetchAvailableModels(): Promise<FetchAvailableModelsResponse> {
     const body = this.projectId ? { project: this.projectId } : {}
     return this.request<FetchAvailableModelsResponse>('/v1internal:fetchAvailableModels', body)
+  }
+  
+  /**
+   * Fetch the grouped 5-hour and weekly limits. The response is unvalidated;
+   * see normalizeQuotaSummary.
+   */
+  async retrieveUserQuotaSummary(projectId: string): Promise<unknown> {
+    return this.request<unknown>(
+      '/v1internal:retrieveUserQuotaSummary',
+      { project: projectId },
+      { 'User-Agent': agyUserAgent() }
+    )
   }
   
   /**

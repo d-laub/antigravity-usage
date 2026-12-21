@@ -1449,6 +1449,12 @@ var BASE_URLS = [
 ];
 var BASE_URL = BASE_URLS[0];
 var USER_AGENT = "antigravity";
+var AGY_CLI_VERSION = "1.6.1";
+function agyUserAgent() {
+  const os = process.platform === "win32" ? "windows" : process.platform;
+  const arch = { x64: "amd64", ia32: "386" }[process.arch] ?? process.arch;
+  return `antigravity/cli/${AGY_CLI_VERSION} (aidev_client; os_type=${os}; arch=${arch}; auth_method=consumer)`;
+}
 var MAX_TRIGGER_ATTEMPTS = 3;
 var STREAM_PATH = "/v1internal:streamGenerateContent?alt=sse";
 var SYSTEM_PROMPT = "You are Antigravity, a powerful agentic AI coding assistant designed by the Google Deepmind team working on Advanced Agentic Coding. You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.**Absolute paths only****Proactiveness**";
@@ -1467,7 +1473,7 @@ var CloudCodeClient = class {
   /**
    * Make an authenticated API request
    */
-  async request(endpoint, body) {
+  async request(endpoint, body, headers) {
     const token = await this.tokenManager.getValidAccessToken();
     const url = `${BASE_URL}${endpoint}`;
     debug("cloudcode", `Calling ${endpoint}`);
@@ -1477,7 +1483,8 @@ var CloudCodeClient = class {
         headers: {
           "Authorization": `Bearer ${token}`,
           "Content-Type": "application/json",
-          "User-Agent": USER_AGENT
+          "User-Agent": USER_AGENT,
+          ...headers
         },
         body: body ? JSON.stringify(body) : void 0
       });
@@ -1605,6 +1612,17 @@ var CloudCodeClient = class {
   async fetchAvailableModels() {
     const body = this.projectId ? { project: this.projectId } : {};
     return this.request("/v1internal:fetchAvailableModels", body);
+  }
+  /**
+   * Fetch the grouped 5-hour and weekly limits. The response is unvalidated;
+   * see normalizeQuotaSummary.
+   */
+  async retrieveUserQuotaSummary(projectId) {
+    return this.request(
+      "/v1internal:retrieveUserQuotaSummary",
+      { project: projectId },
+      { "User-Agent": agyUserAgent() }
+    );
   }
   /**
    * Generate content using a specific model (Agent Request Format)
@@ -2499,6 +2517,35 @@ function extractArgument(commandLine, argName) {
   return null;
 }
 
+// src/quota/summary.ts
+function asRecord(value) {
+  return value !== null && typeof value === "object" ? value : {};
+}
+function normalizeBucket(raw) {
+  const { bucketId, window, remainingFraction, resetTime, disabled } = asRecord(raw);
+  if (typeof bucketId !== "string" || typeof window !== "string" || typeof remainingFraction !== "number") {
+    return [];
+  }
+  return [{
+    id: bucketId,
+    window,
+    remaining_fraction: remainingFraction,
+    ...typeof resetTime === "string" && { reset_time: resetTime },
+    ...typeof disabled === "boolean" && { disabled }
+  }];
+}
+function normalizeGroup(raw) {
+  const { displayName, buckets } = asRecord(raw);
+  if (typeof displayName !== "string" || !Array.isArray(buckets)) return [];
+  return [{ name: displayName, buckets: buckets.flatMap(normalizeBucket) }];
+}
+function normalizeQuotaSummary(raw) {
+  const { groups } = asRecord(raw);
+  if (!Array.isArray(groups)) return null;
+  const normalized = groups.flatMap(normalizeGroup);
+  return normalized.length > 0 ? { groups: normalized } : null;
+}
+
 // src/quota/service.ts
 async function fetchQuota(method = "auto") {
   if (method === "auto") {
@@ -2527,12 +2574,10 @@ async function fetchQuotaGoogle() {
   const client = new CloudCodeClient(tokenManager);
   const codeAssistResponse = await client.loadCodeAssist();
   debug("service", "Code assist response received", JSON.stringify(codeAssistResponse));
-  if (codeAssistResponse?.cloudaicompanionProject) {
-    const projectId = extractProjectId(codeAssistResponse.cloudaicompanionProject);
-    if (projectId) {
-      tokenManager.setProjectId(projectId);
-      debug("service", `Project ID saved: ${projectId}`);
-    }
+  const resolvedProjectId = extractProjectId(codeAssistResponse?.cloudaicompanionProject);
+  if (resolvedProjectId) {
+    tokenManager.setProjectId(resolvedProjectId);
+    debug("service", `Project ID saved: ${resolvedProjectId}`);
   }
   let modelsResponse = {};
   try {
@@ -2541,9 +2586,19 @@ async function fetchQuotaGoogle() {
   } catch (err) {
     debug("service", "Failed to fetch models (might need different permissions)", err);
   }
-  const snapshot = parseQuotaSnapshot(codeAssistResponse, modelsResponse, email);
+  const quotaSummary = await fetchQuotaSummary(client, resolvedProjectId ?? tokenManager.getProjectId());
+  const snapshot = { ...parseQuotaSnapshot(codeAssistResponse, modelsResponse, email), quotaSummary };
   debug("service", "Quota snapshot created");
   return snapshot;
+}
+async function fetchQuotaSummary(client, projectId) {
+  if (!projectId) return null;
+  try {
+    return normalizeQuotaSummary(await client.retrieveUserQuotaSummary(projectId));
+  } catch (err) {
+    debug("service", "Failed to fetch quota summary", err instanceof Error ? err.message : err);
+    return null;
+  }
 }
 async function fetchQuotaLocal() {
   debug("service", "Fetching quota from local Antigravity server");
@@ -2569,7 +2624,7 @@ async function fetchQuotaLocal() {
   const client = new ConnectClient(probeResult.baseUrl, processInfo.csrfToken);
   const userStatus = await client.getUserStatus();
   debug("service", "User status received from local server");
-  const snapshot = parseLocalQuotaSnapshot(userStatus);
+  const snapshot = { ...parseLocalQuotaSnapshot(userStatus), quotaSummary: null };
   debug("service", "Local quota snapshot created");
   return snapshot;
 }

@@ -132,6 +132,21 @@ describe('quota --all --json contract', () => {
     expect(stdout.join('\n')).not.toContain('Refreshing')
   })
 
+  it('passes quotaSummary through on success and cached rows', async () => {
+    const quotaSummary = {
+      groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 1 }] }]
+    }
+    cacheState.snap = e => ({ ...snap(e), quotaSummary })
+    cacheState.age = 600
+    fetchQuota.mockImplementation(async () => {
+      if (active === 'b@example.com') throw new Error('fetch failed')
+      return { ...snap(active), quotaSummary }
+    })
+    const rows = await run({})
+    expect(rows.map(r => r.status)).toEqual(['success', 'cached'])
+    for (const r of rows) expect(r.snapshot.quotaSummary).toEqual(quotaSummary)
+  })
+
   describe('stale cache fallback', () => {
     const failB = (err: Error) =>
       fetchQuota.mockImplementation(async () => {

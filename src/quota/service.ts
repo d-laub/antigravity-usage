@@ -20,7 +20,8 @@ import {
   PortDetectionError,
   NoAuthMethodAvailableError
 } from '../core/errors.js'
-import type { QuotaSnapshot } from './types.js'
+import { normalizeQuotaSummary } from './summary.js'
+import type { QuotaSnapshot, QuotaSummary } from './types.js'
 
 export type QuotaMethod = 'google' | 'local' | 'auto'
 
@@ -67,12 +68,10 @@ async function fetchQuotaGoogle(): Promise<QuotaSnapshot> {
   debug('service', 'Code assist response received', JSON.stringify(codeAssistResponse))
   
   // Save project ID to token storage for future use (for triggers, etc.)
-  if (codeAssistResponse?.cloudaicompanionProject) {
-    const projectId = extractProjectId(codeAssistResponse.cloudaicompanionProject)
-    if (projectId) {
-      tokenManager.setProjectId(projectId)
-      debug('service', `Project ID saved: ${projectId}`)
-    }
+  const resolvedProjectId = extractProjectId(codeAssistResponse?.cloudaicompanionProject)
+  if (resolvedProjectId) {
+    tokenManager.setProjectId(resolvedProjectId)
+    debug('service', `Project ID saved: ${resolvedProjectId}`)
   }
   
   // Try to fetch models, but it might fail with 403
@@ -85,11 +84,26 @@ async function fetchQuotaGoogle(): Promise<QuotaSnapshot> {
     // Continue without models - we'll still show prompt credits
   }
   
+  const quotaSummary = await fetchQuotaSummary(client, resolvedProjectId ?? tokenManager.getProjectId())
+  
   // Parse into snapshot with email
-  const snapshot = parseQuotaSnapshot(codeAssistResponse, modelsResponse, email)
+  const snapshot = { ...parseQuotaSnapshot(codeAssistResponse, modelsResponse, email), quotaSummary }
   
   debug('service', 'Quota snapshot created')
   return snapshot
+}
+
+/**
+ * Fetch the 5-hour and weekly limits. Best effort: never fails the snapshot.
+ */
+async function fetchQuotaSummary(client: CloudCodeClient, projectId?: string): Promise<QuotaSummary | null> {
+  if (!projectId) return null
+  try {
+    return normalizeQuotaSummary(await client.retrieveUserQuotaSummary(projectId))
+  } catch (err) {
+    debug('service', 'Failed to fetch quota summary', err instanceof Error ? err.message : err)
+    return null
+  }
 }
 
 /**
@@ -135,7 +149,8 @@ async function fetchQuotaLocal(): Promise<QuotaSnapshot> {
   debug('service', 'User status received from local server')
   
   // Step 5: Parse into QuotaSnapshot
-  const snapshot = parseLocalQuotaSnapshot(userStatus)
+  // The local server has no 5-hour/weekly summary
+  const snapshot = { ...parseLocalQuotaSnapshot(userStatus), quotaSummary: null }
   
   debug('service', 'Local quota snapshot created')
   return snapshot
