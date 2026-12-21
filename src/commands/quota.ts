@@ -24,6 +24,9 @@ import {
 /** JSON contract version for `quota --all --json` rows. */
 export const SCHEMA_VERSION = 1
 
+/** Max age (seconds) of a cache entry that may stand in for a failed fetch. */
+const STALE_CACHE_MAX_AGE_S = 3600
+
 export type QuotaErrorCode = 'auth_expired' | 'no_project' | 'network' | 'unknown'
 
 /** Concatenate an error's message with those of its cause chain. */
@@ -197,24 +200,25 @@ async function fetchAllAccountsQuota(options: QuotaOptions): Promise<void> {
     } catch (err) {
       debug('quota', `Error fetching quota for ${email}:`, err)
 
-      // Try to use cached data on error
-      const cached = loadCache(email)
-      if (cached) {
+      // Serve stale cache only for transient failures and only when recent;
+      // auth/project problems must surface so the user can fix them.
+      const errorCode = classifyError(err)
+      const message = err instanceof Error ? err.message : 'Unknown error'
+      const transient = errorCode === 'network' || errorCode === 'unknown'
+      const cacheAge = getCacheAge(email)
+      const cached = transient ? loadCache(email) : null
+      if (cached && cacheAge !== null && cacheAge < STALE_CACHE_MAX_AGE_S) {
         results.push({
           email,
           isActive,
           status: 'cached',
+          errorCode,
+          error: message,
           snapshot: cached,
-          cacheAge: getCacheAge(email) || 0
+          cacheAge
         })
       } else {
-        results.push({
-          email,
-          isActive,
-          status: 'error',
-          errorCode: classifyError(err),
-          error: err instanceof Error ? err.message : 'Unknown error'
-        })
+        results.push({ email, isActive, status: 'error', errorCode, error: message })
       }
     }
   }

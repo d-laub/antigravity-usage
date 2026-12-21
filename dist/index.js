@@ -2824,6 +2824,7 @@ function formatCacheAge(seconds) {
 
 // src/commands/quota.ts
 var SCHEMA_VERSION = 1;
+var STALE_CACHE_MAX_AGE_S = 3600;
 function errorChainText(err) {
   const parts = [];
   let cur = err;
@@ -2932,23 +2933,23 @@ async function fetchAllAccountsQuota(options) {
       });
     } catch (err) {
       debug("quota", `Error fetching quota for ${email}:`, err);
-      const cached = loadCache(email);
-      if (cached) {
+      const errorCode = classifyError(err);
+      const message = err instanceof Error ? err.message : "Unknown error";
+      const transient = errorCode === "network" || errorCode === "unknown";
+      const cacheAge = getCacheAge(email);
+      const cached = transient ? loadCache(email) : null;
+      if (cached && cacheAge !== null && cacheAge < STALE_CACHE_MAX_AGE_S) {
         results.push({
           email,
           isActive,
           status: "cached",
+          errorCode,
+          error: message,
           snapshot: cached,
-          cacheAge: getCacheAge(email) || 0
+          cacheAge
         });
       } else {
-        results.push({
-          email,
-          isActive,
-          status: "error",
-          errorCode: classifyError(err),
-          error: err instanceof Error ? err.message : "Unknown error"
-        });
+        results.push({ email, isActive, status: "error", errorCode, error: message });
       }
     }
   }
@@ -4402,4 +4403,3 @@ wakeupCmd.command("history").description("View trigger history").option("--limit
 wakeupCmd.command("status").description("Show wake-up status and configuration").action(() => wakeupCommand("status", [], {}));
 wakeupCmd.action(() => wakeupCommand("status", [], {}));
 program.parse();
-//# sourceMappingURL=index.js.map

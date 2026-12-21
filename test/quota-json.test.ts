@@ -8,6 +8,7 @@ vi.mock('../src/google/token-manager.js', () => ({
   resetTokenManager: vi.fn()
 }))
 
+const cacheState: { snap: (e: string) => unknown; age: number | null } = { snap: () => null, age: null }
 let active = 'a@example.com'
 const manager = {
   getAccountEmails: () => ['a@example.com', 'b@example.com'],
@@ -20,8 +21,8 @@ vi.mock('../src/accounts/index.js', () => ({
   getAccountManager: () => manager,
   saveCache: vi.fn(),
   isCacheValid: () => false,
-  loadCache: () => null,
-  getCacheAge: () => 0
+  loadCache: (e: string) => cacheState.snap(e),
+  getCacheAge: () => cacheState.age
 }))
 
 import { quotaCommand } from '../src/commands/quota.js'
@@ -59,6 +60,8 @@ beforeEach(() => {
   process.exitCode = undefined
   vi.spyOn(console, 'log').mockImplementation((...a) => void stdout.push(a.join(' ')))
   vi.spyOn(console, 'error').mockImplementation((...a) => void stderr.push(a.join(' ')))
+  cacheState.snap = () => null
+  cacheState.age = null
   fetchQuota.mockReset()
   fetchQuota.mockImplementation(async () => snap(active))
 })
@@ -127,5 +130,50 @@ describe('quota --all --json contract', () => {
     expect(rows).toHaveLength(2)
     expect(stderr.join('\n')).toContain('Refreshing quota data')
     expect(stdout.join('\n')).not.toContain('Refreshing')
+  })
+
+  describe('stale cache fallback', () => {
+    const failB = (err: Error) =>
+      fetchQuota.mockImplementation(async () => {
+        if (active === 'b@example.com') throw err
+        return snap(active)
+      })
+    const expired = () =>
+      new TokenRefreshError('Refresh token invalid or expired.', {
+        cause: new Error('invalid_grant'),
+        isRetryable: false
+      })
+
+    it('does not mask auth_expired with a cache', async () => {
+      cacheState.snap = e => snap(e)
+      cacheState.age = 60
+      failB(expired())
+      const bad = (await run({})).find(r => r.email === 'b@example.com')
+      expect(bad.status).toBe('error')
+      expect(bad.errorCode).toBe('auth_expired')
+      expect(bad.snapshot).toBeUndefined()
+    })
+
+    it('serves a recent cache on network error', async () => {
+      cacheState.snap = e => snap(e)
+      cacheState.age = 600
+      failB(new Error('fetch failed'))
+      const row = (await run({})).find(r => r.email === 'b@example.com')
+      expect(row.status).toBe('cached')
+      expect(row.errorCode).toBe('network')
+      expect(typeof row.error).toBe('string')
+      expect(row.cacheAge).toBe(600)
+      expect(row.snapshot).toBeDefined()
+    })
+
+    it('drops a 2-hour-old cache on network error', async () => {
+      cacheState.snap = e => snap(e)
+      cacheState.age = 7200
+      failB(new Error('fetch failed'))
+      const row = (await run({})).find(r => r.email === 'b@example.com')
+      expect(row.status).toBe('error')
+      expect(row.errorCode).toBe('network')
+      expect(row.snapshot).toBeUndefined()
+    })
   })
 })

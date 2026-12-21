@@ -1,0 +1,12 @@
+# Keep the committed dist/ in sync with src/ (GitHub installs ship dist as-is).
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "dist-in-sync"
+name = "rebuild dist and verify it is staged"
+language = "system"
+entry = "sh -c 'npm run build >/dev/null && git diff --exit-code -- dist || { echo \"dist/ was rebuilt; stage it and commit again\"; exit 1; }'"
+pass_filenames = false
+always_run = true
+stages = ["pre-commit"]

@@ -5,7 +5,6 @@ export default defineConfig({
   format: ["esm"],
   target: "node18",
   platform: "node",
-  sourcemap: true,
   clean: true,
   dts: true,
   banner: { js: "#!/usr/bin/env node" },
